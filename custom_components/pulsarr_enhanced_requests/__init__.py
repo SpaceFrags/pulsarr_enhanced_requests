@@ -112,8 +112,11 @@ class PulsarrDataUpdateCoordinator(DataUpdateCoordinator):
                 response.raise_for_status()
                 full_response = await response.json()
                 
-                # Extract the 'approvalRequests' array
-                pending_requests = full_response.get("approvalRequests", [])
+                # Extract the 'approvalRequests' array and filter to pending only.
+                # The API may return all statuses regardless of ?status=pending,
+                # so we enforce it client-side to be safe.
+                all_requests = full_response.get("approvalRequests", [])
+                pending_requests = [r for r in all_requests if r.get("status") == "pending"]
             
             # Step 2: Enrich each request with TMDB/TMDb metadata
             enhanced_requests = []
@@ -157,13 +160,36 @@ class PulsarrDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_fetch_tmdb_metadata(self, request: dict) -> dict | None:
         """Fetches TMDB/TMDb metadata for a single request item."""
         
-        selected_guid = next((g for g in request.get('contentGuids', []) if g.startswith('tmdb:') or g.startswith('tvdb:')), None)
-        
-        if not selected_guid:
-            return request 
+        # The authoritative type field in the Pulsarr API is 'contentType' (not 'type').
+        # Values are 'movie' or 'show'.
+        content_type = (request.get('contentType') or '').lower()
+        is_movie = content_type == 'movie'
+        is_show = content_type in ('show', 'series')
 
-        metadata_url = f"{self.base_url}/v1/tmdb/metadata/{selected_guid}" 
-        media_type = 'movie' if selected_guid.startswith('tmdb:') else 'series'
+        # For movies: only use tmdb: GUIDs. tvdb: IDs are TV-show IDs and will collide with
+        # unrelated TMDB movie IDs, returning completely wrong metadata.
+        # For shows: prefer tvdb: first (unambiguous), fall back to tmdb:.
+        if is_movie:
+            selected_guid = next((g for g in request.get('contentGuids', []) if g.startswith('tmdb:')), None)
+        else:
+            selected_guid = next((g for g in request.get('contentGuids', []) if g.startswith('tvdb:')), None)
+            if not selected_guid:
+                selected_guid = next((g for g in request.get('contentGuids', []) if g.startswith('tmdb:')), None)
+
+        if not selected_guid:
+            return request
+
+        metadata_url = f"{self.base_url}/v1/tmdb/metadata/{selected_guid}"
+
+        # Determine media_type from contentType (authoritative).
+        if is_movie:
+            media_type = 'movie'
+        elif is_show:
+            media_type = 'series'
+        elif selected_guid.startswith('tvdb:'):
+            media_type = 'series'
+        else:
+            media_type = 'movie'
 
         try:
             # Setting a short timeout for metadata fetch

@@ -72,7 +72,11 @@ class PulsarrRequestsSensor(CoordinatorEntity, SensorEntity):
                 # CORRECTED LINE: Using 'userName' instead of 'requestedBy'
                 "requested_by": req.get("userName") or "Unknown User",
                 
-                "media_type": metadata.get("media_type") or "unknown",
+                "media_type": metadata.get("media_type") or (
+                    "series" if (req.get("contentType") or "").lower() in ("show", "series") else
+                    "movie" if (req.get("contentType") or "").lower() == "movie" else
+                    "unknown"
+                ),
                 
                 # Prioritize enriched metadata, but fall back to the original request name
                 "title": metadata.get("title") or req.get("name") or req.get("contentTitle") or "Unknown Title", 
