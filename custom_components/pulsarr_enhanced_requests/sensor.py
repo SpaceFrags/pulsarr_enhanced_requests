@@ -81,8 +81,9 @@ class PulsarrRequestsSensor(CoordinatorEntity, SensorEntity):
                 # Prioritize enriched metadata, but fall back to the original request name
                 "title": metadata.get("title") or req.get("name") or req.get("contentTitle") or "Unknown Title", 
                 
-                "poster_path": metadata.get("poster_path"),
-                "overview": metadata.get("overview", "No description available.").split('.')[0] + "...", # Truncate overview for attribute display
+                # Fall back to the artwork Pulsarr stored with the request
+                "poster_path": metadata.get("poster_path") or req.get("thumb") or None,
+                "overview": (metadata.get("overview") or "No description available.").split('.')[0] + "...", # Truncate overview for attribute display
                 "release_date": metadata.get("release_date"),
                 "rating": metadata.get("rating"),
             })
