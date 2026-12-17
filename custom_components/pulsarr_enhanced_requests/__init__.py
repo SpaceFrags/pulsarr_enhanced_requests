@@ -107,7 +107,7 @@ class PulsarrDataUpdateCoordinator(DataUpdateCoordinator):
         _LOGGER.debug("Starting Pulsarr data update...")
         try:
             # Step 1: Get all pending requests
-            requests_url = f"{self.base_url}/v1/approval/requests?status=pending"
+            requests_url = f"{self.base_url}/v1/approval/requests?status=pending&limit=100"
             async with self.websession.get(requests_url, headers=self.headers) as response:
                 response.raise_for_status()
                 full_response = await response.json()
@@ -179,7 +179,9 @@ class PulsarrDataUpdateCoordinator(DataUpdateCoordinator):
         if not selected_guid:
             return request
 
-        metadata_url = f"{self.base_url}/v1/tmdb/metadata/{selected_guid}"
+        # Pulsarr requires ?type=movie|show on this endpoint.
+        pulsarr_type = "movie" if is_movie else "show"
+        metadata_url = f"{self.base_url}/v1/tmdb/metadata/{selected_guid}?type={pulsarr_type}"
 
         # Determine media_type from contentType (authoritative).
         if is_movie:
@@ -234,27 +236,25 @@ def _register_services(hass: HomeAssistant, coordinator: PulsarrDataUpdateCoordi
         
         _LOGGER.debug("Processing request %s with action %s", request_id, action)
 
-        # Map the 'approve'/'reject' action to 'approved'/'rejected' for Pulsarr API
-        pulsarr_status = "approved" if action == "approve" else "rejected"
-        
-        try:
-            # Use the correct Pulsarr API path for the request
-            request_url = f"{coordinator.base_url}/v1/approval/requests/{request_id}" 
-            payload = {"status": pulsarr_status}
+        # Pulsarr has dedicated POST endpoints for each decision.
+        # PATCH on the request only edits its proposed routing.
+        request_url = f"{coordinator.base_url}/v1/approval/requests/{request_id}/{action}"
 
-            # Use coordinator.websession directly with PATCH method, setting timeout
-            async with coordinator.websession.patch(request_url, headers=coordinator.headers, json=payload, timeout=aiohttp.ClientTimeout(total=10)) as response:
-                response.raise_for_status() # Raise an exception for bad status codes (4xx or 5xx)
-                _LOGGER.info("Successfully processed request %s with action %s. Response: %s", request_id, action, await response.text())
-                
-                # After successful action, force an update of the sensor data
-                await coordinator.async_request_refresh()
-        except aiohttp.ClientError as err:
+        try:
+            # Both endpoints require a JSON body, even an empty one.
+            # Approving also sends the item to Sonarr/Radarr, so allow it some time.
+            async with coordinator.websession.post(request_url, headers=coordinator.headers, json={}, timeout=aiohttp.ClientTimeout(total=30)) as response:
+                if response.status >= 400:
+                    body = await response.text()
+                    _LOGGER.error("Pulsarr refused to %s request %s (HTTP %s): %s", action, request_id, response.status, body)
+                    raise HomeAssistantError(f"Pulsarr could not {action} request {request_id} (HTTP {response.status}): {body}")
+                _LOGGER.info("Successfully processed request %s with action %s", request_id, action)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             _LOGGER.error("Error processing request %s: %s", request_id, err)
-            raise HomeAssistantError(f"Error communicating with Pulsarr API: {err}") from err
-        except Exception as err:
-            _LOGGER.exception("Unexpected error processing request %s", request_id)
-            raise HomeAssistantError(f"Unexpected error: {err}") from err
+            raise HomeAssistantError(f"Error communicating with Pulsarr API: {err!r}") from err
+
+        # Refresh the sensor so the processed request disappears
+        await coordinator.async_request_refresh()
 
     hass.services.async_register(
         DOMAIN,
